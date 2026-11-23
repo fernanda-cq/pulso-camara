@@ -13,7 +13,7 @@ st.set_page_config(page_title="Pulso con la camara", page_icon="❤️")
 
 st.title("Medir el pulso con la camara del celular")
 st.write(
-    "Graba un video de 20 a 30 segundos con tu dedo cubriendo la camara trasera "
+    "Graba un video de 30 segundos a 1 minuto con tu dedo cubriendo la camara trasera "
     "y el flash encendido. Quedate quieto y sin apretar muy fuerte, y sube el video aqui."
 )
 
