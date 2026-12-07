@@ -1,16 +1,50 @@
+"""Medicion del pulso (BPM) a partir de un video del dedo sobre la camara (PPG).
+
+Etapas:
+1. Lectura del video y separacion en cuadros (OpenCV).
+2. Region de interes (ROI) central y promedio de cada canal por cuadro, lo que
+   convierte el video en senales 1D (azul, verde, rojo y luma).
+3. Deteccion de movimiento por diferencia entre cuadros consecutivos (escala
+   de grises, reducidos y suavizados con un filtro Gaussiano). Como el dedo
+   tapa toda la camara, la imagen es casi uniforme y lo que mas cambia al
+   mover o apretar el dedo es el brillo, asi que esto detecta cambios bruscos
+   de un cuadro al siguiente (el pulso solo cambia unas decimas de nivel).
+4. Por cada canal: descarte del inicio, resta de la media, filtro pasa banda
+   Butterworth (ida y vuelta), espectro y deteccion de picos.
+5. Eleccion automatica del canal con el pico espectral mas marcado.
+
+El filtrado, la DFT y la deteccion de picos estan implementados en
+dsp_propio.py (verificados contra scipy/numpy en verificar_dsp.py).
+"""
+
 import subprocess
+import time
 
 import cv2
 import imageio_ffmpeg
 import numpy as np
 from scipy import signal
 
+import dsp_propio as dp
+
 CANALES = ["verde", "rojo", "azul", "luma"]
+BANDA = (0.7, 4.0)              # Hz, de 42 a 240 BPM
+N_ESPECTRO = 2**16              # resolucion del espectro (como un zero padding a 2^16)
+UMBRAL_MOVIMIENTO = 1.5         # niveles de gris promedio entre cuadros seguidos
+ANCHO_MOVIMIENTO = 160          # ancho al que se reducen los cuadros para el movimiento
+
+
+def roi(frame):
+    """Region de interes: la mitad central del cuadro en cada eje (25% del area).
+    Regresa (x0, y0, x1, y1) en pixeles."""
+    h, w = frame.shape[:2]
+    return w // 4, h // 4, 3 * w // 4, 3 * h // 4
 
 
 def _luma_por_frame(ruta, ancho=320, alto=240):
     """Promedio del centro del plano Y (luminancia) de cada frame, leido directo
-    del video, sin pasar por RGB (asi no se recorta cuando la imagen es muy roja)."""
+    del video con ffmpeg, sin pasar por RGB (asi no se recorta cuando la imagen
+    es muy roja)."""
     ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
     proc = subprocess.Popen(
         [ffmpeg, "-i", ruta, "-vf", "scale=" + str(ancho) + ":" + str(alto),
@@ -31,6 +65,64 @@ def _luma_por_frame(ruta, ancho=320, alto=240):
     return np.array(medias)
 
 
+def _gris_reducido(zona):
+    """ROI en escala de grises, reducida a ANCHO_MOVIMIENTO pixeles de ancho y
+    suavizada con un Gaussiano 5x5 para que el ruido del sensor no cuente como
+    movimiento."""
+    alto = max(1, round(ANCHO_MOVIMIENTO * zona.shape[0] / zona.shape[1]))
+    chica = cv2.resize(zona, (ANCHO_MOVIMIENTO, alto), interpolation=cv2.INTER_AREA)
+    gris = cv2.cvtColor(chica, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    return cv2.GaussianBlur(gris, (5, 5), 0)
+
+
+def leer_video(ruta):
+    """Lee el video cuadro por cuadro.
+
+    Regresa (info, senales, movimiento):
+    - info: resolucion, fps, cuadros, duracion y formato (codec).
+    - senales: promedio de azul, verde y rojo dentro de la ROI por cuadro.
+    - movimiento: diferencia absoluta promedio entre cuadros consecutivos
+      (el primer cuadro vale 0).
+    """
+    cap = cv2.VideoCapture(ruta)
+    if not cap.isOpened():
+        raise ValueError("No pude abrir el video")
+    fps = cap.get(cv2.CAP_PROP_FPS)
+    codigo = int(cap.get(cv2.CAP_PROP_FOURCC))
+    formato = codigo.to_bytes(4, "little").decode("ascii", "replace").strip("\x00 ")
+
+    azul, verde, rojo, movimiento = [], [], [], []
+    anterior = None
+    ancho = alto = 0
+    while True:
+        ok, frame = cap.read()
+        if not ok:
+            break
+        alto, ancho = frame.shape[:2]
+        x0, y0, x1, y1 = roi(frame)
+        zona = frame[y0:y1, x0:x1]
+        azul.append(zona[:, :, 0].mean())
+        verde.append(zona[:, :, 1].mean())
+        rojo.append(zona[:, :, 2].mean())
+
+        gris = _gris_reducido(zona)
+        movimiento.append(0.0 if anterior is None else float(np.abs(gris - anterior).mean()))
+        anterior = gris
+    cap.release()
+
+    n = len(verde)
+    info = {
+        "ancho": ancho,
+        "alto": alto,
+        "fps": fps,
+        "cuadros": n,
+        "duracion": n / fps if fps else 0.0,
+        "formato": formato,
+    }
+    senales = {"azul": np.array(azul), "verde": np.array(verde), "rojo": np.array(rojo)}
+    return info, senales, np.array(movimiento)
+
+
 def _analizar(senal, fps, descartar):
     """Descarta el inicio, filtra y calcula BPM. Regresa None si la senal no varia."""
     inicio = int(descartar * fps)
@@ -38,22 +130,22 @@ def _analizar(senal, fps, descartar):
     tx = np.arange(len(senal))[inicio:] / fps
     x = x - x.mean()
 
-    sos = signal.butter(3, [0.7, 4], btype="band", fs=fps, output="sos")
-    y = signal.sosfiltfilt(sos, x)
+    # filtro pasa banda: coeficientes con scipy, filtrado propio (fase cero)
+    sos = signal.butter(3, BANDA, btype="band", fs=fps, output="sos")
+    y = dp.filtrar_ida_vuelta(sos, x)
     if y.std() < 1e-6:
         return None
 
-    # BPM con FFT
-    N = 2**16
-    Y = np.abs(np.fft.rfft(y, n=N))
-    f = np.fft.rfftfreq(N, d=1 / fps)
-    banda = (f >= 0.7) & (f <= 4)
-    bpm_fft = f[banda][np.argmax(Y[banda])] * 60
-    calidad = Y[banda].max() / np.median(Y[banda])   # que tan marcado es el pico
+    # BPM con la DFT, evaluada solo en la banda del pulso
+    f = np.fft.rfftfreq(N_ESPECTRO, d=1 / fps)
+    f = f[(f >= BANDA[0]) & (f <= BANDA[1])]
+    Y = np.abs(dp.dtft(y, fps, f))
+    bpm_fft = f[np.argmax(Y)] * 60
+    calidad = Y.max() / np.median(Y)   # que tan marcado es el pico
 
-    # BPM con picos
+    # BPM con picos (intervalos RR)
     avisos = []
-    picos, _ = signal.find_peaks(y, distance=int(0.4 * fps), prominence=0.3 * y.std())
+    picos = dp.detectar_picos(y, distancia=int(0.4 * fps), prominencia=0.3 * y.std())
     if len(picos) >= 3:
         bpm_picos = 60 / np.diff(tx[picos]).mean()
     else:
@@ -67,8 +159,8 @@ def _analizar(senal, fps, descartar):
         "tx": tx,
         "y": y,
         "picos": picos,
-        "f_bpm": f[banda] * 60,
-        "espectro": Y[banda],
+        "f_bpm": f * 60,
+        "espectro": Y,
         "calidad": calidad,
         "avisos": avisos,
     }
@@ -78,36 +170,29 @@ def procesar_video(ruta, canal="auto", descartar=3.0):
     """Recibe la ruta de un video de dedo sobre la camara y regresa los BPM.
 
     canal: "auto" (elige el mejor), "verde", "rojo", "azul" o "luma".
+    descartar: segundos del inicio que se ignoran (la camara ajusta exposicion).
+
+    Regresa un diccionario con los BPM, el canal elegido, las senales para
+    graficar, los datos del video ("info"), el movimiento por cuadro y los
+    tiempos de cada etapa ("tiempos", en segundos, y "fps_proceso").
     """
     if canal != "auto" and canal not in CANALES:
         raise ValueError("canal debe ser 'auto', 'verde', 'rojo', 'azul' o 'luma'")
 
-    # ---------- video a senales 1D ----------
-    cap = cv2.VideoCapture(ruta)
-    if not cap.isOpened():
-        raise ValueError("No pude abrir el video")
-    fps = cap.get(cv2.CAP_PROP_FPS)
+    t_inicio = time.perf_counter()
 
-    azul, verde, rojo = [], [], []
-    while True:
-        ok, frame = cap.read()
-        if not ok:
-            break
-        h, w, _ = frame.shape
-        roi = frame[h // 4 : 3 * h // 4, w // 4 : 3 * w // 4]
-        azul.append(roi[:, :, 0].mean())
-        verde.append(roi[:, :, 1].mean())
-        rojo.append(roi[:, :, 2].mean())
-    cap.release()
+    # ---------- 1) video a senales 1D + movimiento ----------
+    info, senales, movimiento = leer_video(ruta)
+    t_lectura = time.perf_counter()
 
     luma = _luma_por_frame(ruta)
-    n = min(len(verde), len(luma))
-    senales = {
-        "azul": np.array(azul[:n]),
-        "verde": np.array(verde[:n]),
-        "rojo": np.array(rojo[:n]),
-        "luma": luma[:n],
-    }
+    t_luma = time.perf_counter()
+
+    fps = info["fps"]
+    n = min(len(senales["verde"]), len(luma))
+    senales = {c: senales[c][:n] for c in ("azul", "verde", "rojo")}
+    senales["luma"] = luma[:n]
+    movimiento = movimiento[:n]
     t = np.arange(n) / fps
 
     if n - int(descartar * fps) < int(8 * fps):
@@ -115,7 +200,7 @@ def procesar_video(ruta, canal="auto", descartar=3.0):
     if senales["luma"].max() < 5:
         raise ValueError("El video salio casi negro (sin imagen)")
 
-    # ---------- analizar los canales candidatos ----------
+    # ---------- 2) analizar los canales candidatos ----------
     nombres = CANALES if canal == "auto" else [canal]
     resultados = {}
     calidades = {}
@@ -132,7 +217,21 @@ def procesar_video(ruta, canal="auto", descartar=3.0):
 
     elegido = max(resultados, key=lambda k: resultados[k]["calidad"])
     r = resultados[elegido]
+    t_fin = time.perf_counter()
 
+    # ---------- 3) movimiento en la parte analizada ----------
+    inicio = int(descartar * fps)
+    con_movimiento = movimiento[inicio:] > UMBRAL_MOVIMIENTO
+    porc_movimiento = 100 * con_movimiento.mean()
+    avisos = list(r["avisos"])
+    if porc_movimiento > 5:
+        avisos.append(
+            "Hubo cambios bruscos (movimiento o presion del dedo) en el "
+            + str(round(porc_movimiento)) + "% de los cuadros. "
+            "Trata de no mover ni apretar el dedo para que la medicion sea mas confiable."
+        )
+
+    total = t_fin - t_inicio
     return {
         "bpm_fft": r["bpm_fft"],
         "bpm_picos": r["bpm_picos"],
@@ -147,5 +246,15 @@ def procesar_video(ruta, canal="auto", descartar=3.0):
         "picos": r["picos"],
         "f_bpm": r["f_bpm"],
         "espectro": r["espectro"],
-        "avisos": r["avisos"],
+        "avisos": avisos,
+        "info": info,
+        "movimiento": movimiento,
+        "porc_movimiento": porc_movimiento,
+        "tiempos": {
+            "lectura y ROI (OpenCV)": t_lectura - t_inicio,
+            "luma (ffmpeg)": t_luma - t_lectura,
+            "filtro, DFT y picos": t_fin - t_luma,
+            "total": total,
+        },
+        "fps_proceso": n / total,
     }
