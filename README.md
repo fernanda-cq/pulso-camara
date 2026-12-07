@@ -1,6 +1,6 @@
 # Pulso con la cámara del celular (PPG)
 
-Proyecto final de Procesamiento Digital de Señales (IME191). Mide la frecuencia cardiaca (BPM) a partir de un video del dedo cubriendo la cámara trasera del celular con el flash encendido (fotopletismografía).
+Proyecto final de Procesamiento Digital de Señales. Mide la frecuencia cardiaca (BPM) a partir de un video del dedo cubriendo la cámara trasera del celular con el flash encendido (fotopletismografía).
 
 **No es un dispositivo médico.**
 
