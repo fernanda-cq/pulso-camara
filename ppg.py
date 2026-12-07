@@ -123,16 +123,28 @@ def leer_video(ruta):
     return info, senales, np.array(movimiento)
 
 
-def _analizar(senal, fps, descartar):
-    """Descarta el inicio, filtra y calcula BPM. Regresa None si la senal no varia."""
+def filtro_pasabanda(fps, orden=3):
+    """Coeficientes (en secciones de segundo orden) del Butterworth pasa banda."""
+    return signal.butter(orden, BANDA, btype="band", fs=fps, output="sos")
+
+
+def analizar_senal(senal, fps, descartar, sos=None, causal=False):
+    """Descarta el inicio, filtra y calcula BPM de una senal 1D.
+
+    sos: coeficientes del filtro (por defecto Butterworth orden 3).
+    causal: False = filtro ida y vuelta (fase cero, el que usa la app);
+            True = filtro normal hacia adelante (solo para comparar).
+    Regresa None si la senal no varia (canal plano o saturado).
+    """
     inicio = int(descartar * fps)
     x = senal[inicio:]
     tx = np.arange(len(senal))[inicio:] / fps
     x = x - x.mean()
 
-    # filtro pasa banda: coeficientes con scipy, filtrado propio (fase cero)
-    sos = signal.butter(3, BANDA, btype="band", fs=fps, output="sos")
-    y = dp.filtrar_ida_vuelta(sos, x)
+    # filtro pasa banda: coeficientes con scipy, filtrado propio
+    if sos is None:
+        sos = filtro_pasabanda(fps)
+    y = dp.filtrar_sos(sos, x) if causal else dp.filtrar_ida_vuelta(sos, x)
     if y.std() < 1e-6:
         return None
 
@@ -166,6 +178,22 @@ def _analizar(senal, fps, descartar):
     }
 
 
+def extraer_senales(ruta):
+    """Video -> senales 1D. Regresa (info, senales, movimiento, tiempos), donde
+    senales tiene "azul", "verde", "rojo" y "luma" del mismo largo."""
+    t0 = time.perf_counter()
+    info, senales, movimiento = leer_video(ruta)
+    t1 = time.perf_counter()
+    luma = _luma_por_frame(ruta)
+    t2 = time.perf_counter()
+
+    n = min(len(senales["verde"]), len(luma))
+    senales = {c: senales[c][:n] for c in ("azul", "verde", "rojo")}
+    senales["luma"] = luma[:n]
+    tiempos = {"lectura y ROI (OpenCV)": t1 - t0, "luma (ffmpeg)": t2 - t1}
+    return info, senales, movimiento[:n], tiempos
+
+
 def procesar_video(ruta, canal="auto", descartar=3.0):
     """Recibe la ruta de un video de dedo sobre la camara y regresa los BPM.
 
@@ -182,17 +210,10 @@ def procesar_video(ruta, canal="auto", descartar=3.0):
     t_inicio = time.perf_counter()
 
     # ---------- 1) video a senales 1D + movimiento ----------
-    info, senales, movimiento = leer_video(ruta)
-    t_lectura = time.perf_counter()
-
-    luma = _luma_por_frame(ruta)
-    t_luma = time.perf_counter()
-
+    info, senales, movimiento, tiempos = extraer_senales(ruta)
+    t_senales = time.perf_counter()
     fps = info["fps"]
-    n = min(len(senales["verde"]), len(luma))
-    senales = {c: senales[c][:n] for c in ("azul", "verde", "rojo")}
-    senales["luma"] = luma[:n]
-    movimiento = movimiento[:n]
+    n = len(movimiento)
     t = np.arange(n) / fps
 
     if n - int(descartar * fps) < int(8 * fps):
@@ -205,7 +226,7 @@ def procesar_video(ruta, canal="auto", descartar=3.0):
     resultados = {}
     calidades = {}
     for nombre in nombres:
-        a = _analizar(senales[nombre], fps, descartar)
+        a = analizar_senal(senales[nombre], fps, descartar)
         calidades[nombre] = 0.0 if a is None else round(float(a["calidad"]), 1)
         if a is not None:
             resultados[nombre] = a
@@ -250,11 +271,6 @@ def procesar_video(ruta, canal="auto", descartar=3.0):
         "info": info,
         "movimiento": movimiento,
         "porc_movimiento": porc_movimiento,
-        "tiempos": {
-            "lectura y ROI (OpenCV)": t_lectura - t_inicio,
-            "luma (ffmpeg)": t_luma - t_lectura,
-            "filtro, DFT y picos": t_fin - t_luma,
-            "total": total,
-        },
+        "tiempos": {**tiempos, "filtro, DFT y picos": t_fin - t_senales, "total": total},
         "fps_proceso": n / total,
     }
