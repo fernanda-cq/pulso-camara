@@ -1,16 +1,4 @@
-"""App de Streamlit: medir el pulso con la camara del celular (PPG).
-
-Flujo:
-1. La persona sube un video de su dedo cubriendo la camara con el flash.
-2. El video se convierte con ffmpeg a H.264 de 640 px (OpenCV no abre el
-   HEVC del iPhone).
-3. ppg.procesar_video calcula los BPM; video_salida.generar_video crea el
-   video procesado.
-4. Se muestran los datos del video, los BPM, las metricas, las graficas y el
-   video procesado (que se puede descargar).
-
-Correr en la compu:  streamlit run app.py
-"""
+"""App de Streamlit para medir el pulso con la camara. Correr: streamlit run app.py"""
 
 import os
 import re
@@ -27,7 +15,7 @@ from video_salida import generar_video
 
 
 def convertir(ruta_entrada, ruta_salida):
-    """Convierte cualquier video (por ejemplo HEVC del iPhone) a H.264 de 640 px."""
+    # OpenCV no abre el HEVC del iPhone, por eso se pasa a H.264
     ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
     subprocess.run(
         [
@@ -42,7 +30,6 @@ def convertir(ruta_entrada, ruta_salida):
 
 
 def info_video(ruta):
-    """Lineas con codec, resolucion y duracion que imprime ffmpeg."""
     ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
     p = subprocess.run([ffmpeg, "-i", ruta], capture_output=True, text=True)
     lineas = p.stderr.splitlines()
@@ -50,7 +37,6 @@ def info_video(ruta):
 
 
 def datos_original(lineas):
-    """Saca formato, resolucion, fps, duracion y si es HDR de las lineas de ffmpeg."""
     datos = {"formato": "?", "resolucion": "?", "fps": "?", "duracion": "?", "hdr": "no"}
     for l in lineas:
         m = re.search(r"Duration: (\d+):(\d+):([\d.]+)", l)
@@ -73,7 +59,6 @@ def datos_original(lineas):
 
 
 def diagnostico(ruta):
-    """Regresa el frame de en medio y el promedio de color (B, G, R)."""
     cap = cv2.VideoCapture(ruta)
     n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     cap.set(cv2.CAP_PROP_POS_FRAMES, n // 2)
@@ -86,12 +71,7 @@ def diagnostico(ruta):
 
 @st.cache_data(show_spinner=False, max_entries=3)
 def procesar_subida(datos, extension):
-    """Hace todo el trabajo pesado con el video subido.
-
-    Esta guardado en cache: si Streamlit vuelve a correr el script (por
-    ejemplo al descargar el video), no se procesa otra vez el mismo archivo.
-    Regresa un diccionario; si algo falla trae la llave "error".
-    """
+    # en cache para que no se vuelva a procesar al recargar la pagina
     with tempfile.TemporaryDirectory() as carpeta:
         ruta_in = os.path.join(carpeta, "entrada" + extension)
         ruta_conv = os.path.join(carpeta, "video.mp4")
@@ -118,10 +98,6 @@ def procesar_subida(datos, extension):
             salida["video"] = f.read()
     return salida
 
-
-# ======================================================================
-# Pagina
-# ======================================================================
 
 st.set_page_config(page_title="Pulso con la camara", page_icon="❤️")
 
@@ -156,7 +132,6 @@ if archivo is not None:
 
     r = s["r"]
 
-    # ---------- resultado ----------
     col1, col2 = st.columns(2)
     col1.metric("BPM (DFT)", round(r["bpm_fft"], 1))
     col2.metric("BPM (picos)", round(r["bpm_picos"], 1))
@@ -174,7 +149,6 @@ if archivo is not None:
             "o poca luz, intenta grabar otra vez."
         )
 
-    # ---------- video procesado ----------
     st.subheader("Video procesado")
     st.video(s["video"])
     st.download_button(
@@ -185,7 +159,6 @@ if archivo is not None:
         on_click="ignore",
     )
 
-    # ---------- caracteristicas del video ----------
     st.subheader("Caracteristicas del video")
     orig = datos_original(s["lineas"])
     info = r["info"]
@@ -203,7 +176,6 @@ if archivo is not None:
                "como la guarda el archivo: el iPhone guarda los videos verticales acostados "
                "y los gira al reproducirlos.")
 
-    # ---------- metricas de desempeno ----------
     st.subheader("Desempeno")
     c1, c2 = st.columns(2)
     c1.metric("Cuadros procesados por segundo", round(r["fps_proceso"], 1))
@@ -213,7 +185,6 @@ if archivo is not None:
         "Tiempo (s)": [round(v, 2) for v in r["tiempos"].values()],
     })
 
-    # ---------- graficas ----------
     st.subheader("Graficas")
     fig1, ax1 = plt.subplots()
     ax1.plot(r["t"], r["senal"])

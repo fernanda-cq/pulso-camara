@@ -1,12 +1,4 @@
-"""Compara las funciones de dsp_propio.py contra scipy/numpy.
-
-Uso:
-    python verificar_dsp.py              (senal sintetica tipo pulso)
-    python verificar_dsp.py video.mp4    (ademas, la senal real de un video)
-
-Imprime el error maximo de cada funcion propia contra la de referencia y el
-tiempo que tarda cada una. Sirve como tabla para el reporte.
-"""
+"""Compara dsp_propio.py contra scipy/numpy. Uso: python verificar_dsp.py [video.mp4]"""
 
 import sys
 import time
@@ -18,14 +10,13 @@ import dsp_propio as dp
 
 
 def medir(func, *args):
-    """Ejecuta func(*args) y regresa (resultado, tiempo en ms)."""
     t0 = time.perf_counter()
     r = func(*args)
     return r, (time.perf_counter() - t0) * 1000
 
 
 def senal_sintetica(fs=30.0, duracion=60.0, bpm=72.0, semilla=0):
-    """Pulso de bpm latidos por minuto + segunda armonica + deriva lenta + ruido."""
+    # pulso + segunda armonica + deriva lenta + ruido
     rng = np.random.default_rng(semilla)
     t = np.arange(int(fs * duracion)) / fs
     f0 = bpm / 60
@@ -41,23 +32,19 @@ def verificar(nombre, x, fs):
     sos = signal.butter(3, [0.7, 4], btype="band", fs=fs, output="sos")
     filas = []
 
-    # ---- 1) DFT clasica contra np.fft.fft (senal corta, 256 muestras) ----
     corta = x[:256]
     a, t_a = medir(dp.dft, corta)
     b, t_b = medir(np.fft.fft, corta)
     filas.append(("DFT doble ciclo (256 pts)", "np.fft.fft", np.max(np.abs(a - b)), t_a, t_b))
 
-    # ---- 2) filtro causal contra sosfilt ----
     a, t_a = medir(dp.filtrar_sos, sos, x)
     b, t_b = medir(signal.sosfilt, sos, x)
     filas.append(("filtrar_sos", "signal.sosfilt", np.max(np.abs(a - b)), t_a, t_b))
 
-    # ---- 3) filtro ida y vuelta contra sosfiltfilt ----
     y, t_a = medir(dp.filtrar_ida_vuelta, sos, x)
     b, t_b = medir(signal.sosfiltfilt, sos, x)
     filas.append(("filtrar_ida_vuelta", "signal.sosfiltfilt", np.max(np.abs(y - b)), t_a, t_b))
 
-    # ---- 4) espectro en la banda del pulso contra rfft con zero padding ----
     N = 2**16
     f = np.fft.rfftfreq(N, d=1 / fs)
     banda = (f >= 0.7) & (f <= 4)
@@ -67,7 +54,6 @@ def verificar(nombre, x, fs):
     bpm_propio = f[banda][np.argmax(np.abs(a))] * 60
     bpm_numpy = f[banda][np.argmax(np.abs(b[banda]))] * 60
 
-    # ---- 5) detector de picos contra find_peaks ----
     dist, prom = int(0.4 * fs), 0.3 * y.std()
     a, t_a = medir(dp.detectar_picos, y, dist, prom)
     (b, _), t_b = medir(lambda: signal.find_peaks(y, distance=dist, prominence=prom))

@@ -1,20 +1,6 @@
-"""Genera el video procesado: integra los resultados en una secuencia de video.
+"""Genera el video procesado con la ROI, los BPM y la senal filtrada.
 
-Cada cuadro del video original se reduce y se le agrega:
-- el recuadro de la region de interes (ROI) que se promedia,
-- arriba, los BPM finales (DFT y picos), el canal usado y el tiempo,
-- un circulo que "late" cada vez que pasa un latido detectado,
-- un aviso cuando hay cambio brusco entre cuadros (movimiento),
-- abajo, un panel con la senal filtrada de los ultimos segundos que avanza
-  con el video, con los latidos marcados y el BPM "en vivo" (promedio de los
-  ultimos intervalos entre latidos).
-
-Los cuadros se dibujan con OpenCV y se mandan a ffmpeg para codificarlos en
-H.264 (yuv420p), que se puede reproducir en el iPhone y en el navegador.
-
-Uso desde la terminal:
-    python video_salida.py video.mp4            (crea video_procesado.mp4)
-    python video_salida.py video.mp4 salida.mp4
+Uso: python video_salida.py video.mp4 [salida.mp4]
 """
 
 import subprocess
@@ -26,7 +12,7 @@ import numpy as np
 
 from ppg import UMBRAL_MOVIMIENTO, procesar_video, roi
 
-VENTANA = 6.0        # segundos de senal que se ven en el panel
+VENTANA = 6.0        # segundos de senal en el panel
 BLANCO = (255, 255, 255)
 NEGRO = (0, 0, 0)
 GRIS = (90, 90, 90)
@@ -36,8 +22,6 @@ NARANJA = (0, 165, 255)
 
 
 def _texto(img, texto, pos, escala=0.6, color=BLANCO, grosor=1):
-    """Texto sobre un recuadro oscuro semitransparente para que se lea sobre
-    cualquier fondo."""
     fuente = cv2.FONT_HERSHEY_SIMPLEX
     (w, h), base = cv2.getTextSize(texto, fuente, escala, grosor)
     x, y = pos
@@ -48,9 +32,8 @@ def _texto(img, texto, pos, escala=0.6, color=BLANCO, grosor=1):
 
 
 def _panel_senal(ancho, alto, r, t_actual, escala_y):
-    """Dibuja la senal filtrada de los ultimos VENTANA segundos hasta t_actual."""
     panel = np.full((alto, ancho, 3), 25, dtype=np.uint8)
-    m = 10                                   # margen en pixeles
+    m = 10
     t0 = t_actual - VENTANA
     cv2.line(panel, (m, alto // 2), (ancho - m, alto // 2), GRIS, 1)
 
@@ -70,12 +53,11 @@ def _panel_senal(ancho, alto, r, t_actual, escala_y):
     if len(puntos) > 1:
         cv2.polylines(panel, [puntos], False, VERDE, 2, cv2.LINE_AA)
 
-    # latidos ya ocurridos
     pasados = picos[tx[picos] <= t_actual]
     for p in pasados[tx[pasados] >= t0]:
         cv2.circle(panel, a_pixel(tx[p], y[p]), 5, ROJO, -1, cv2.LINE_AA)
 
-    # BPM "en vivo": promedio de los ultimos 5 intervalos entre latidos
+    # BPM en vivo con los ultimos 5 intervalos
     bpm_vivo = None
     if len(pasados) >= 3:
         rr = np.diff(tx[pasados[-6:]])
@@ -88,8 +70,6 @@ def _panel_senal(ancho, alto, r, t_actual, escala_y):
 
 
 def generar_video(ruta, r, salida, ancho=480):
-    """Crea el video procesado en 'salida' a partir del video 'ruta' y del
-    resultado r de procesar_video. Regresa la ruta de salida."""
     cap = cv2.VideoCapture(ruta)
     if not cap.isOpened():
         raise ValueError("No pude abrir el video para generar la salida")
@@ -99,7 +79,7 @@ def generar_video(ruta, r, salida, ancho=480):
         raise ValueError("El video no tiene cuadros")
 
     h, w = frame.shape[:2]
-    alto_video = int(round(h * ancho / w / 2)) * 2      # par, lo pide H.264
+    alto_video = int(round(h * ancho / w / 2)) * 2      # H.264 pide alto par
     alto_panel = 160
     alto_total = alto_video + alto_panel
     x0, y0, x1, y1 = [int(round(v * ancho / w)) for v in roi(frame)]
@@ -121,7 +101,6 @@ def generar_video(ruta, r, salida, ancho=480):
         t = i / fps
         img = cv2.resize(frame, (ancho, alto_video), interpolation=cv2.INTER_AREA)
 
-        # ROI y textos sobre el video
         cv2.rectangle(img, (x0, y0), (x1, y1), BLANCO, 2)
         _texto(img, "ROI", (x0 + 5, y0 + 20), 0.5)
         _texto(img, texto_bpm, (10, 28), 0.65, BLANCO, 2)
@@ -131,7 +110,7 @@ def generar_video(ruta, r, salida, ancho=480):
 
         panel, ultimo = _panel_senal(ancho, alto_panel, r, t, escala_y)
 
-        # corazon que late: crece justo despues de cada latido
+        # el circulo crece justo despues de cada latido
         radio = 12
         if ultimo is not None and t - ultimo < 0.15:
             radio = 20

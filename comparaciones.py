@@ -1,25 +1,6 @@
-"""Comparaciones y validacion para el reporte (no lo usa la app).
+"""Compara canales y filtros y calcula el error contra el conteo manual.
 
-Por cada video:
-1. Compara los canales verde, rojo, azul y luma (Butterworth orden 3).
-2. Compara filtros en el mejor canal: Butterworth orden 2, 3 y 4 y
-   Chebyshev tipo I orden 3 (rizo de 1 dB).
-3. Compara el filtro normal (causal) contra el de ida y vuelta (fase cero),
-   midiendo cuanto se recorren los picos.
-4. Si se da el conteo manual, calcula el error del sistema.
-
-Al final imprime una tabla de validacion con todos los videos y la guarda en
-validacion.csv. Las graficas se guardan como PNG en la carpeta actual.
-
-Los videos se convierten antes igual que en la app (H.264 de 640 px), asi los
-resultados son los mismos que daria la app. Todo el analisis usa las
-funciones de ppg.py (que a su vez usan dsp_propio.py).
-
-Uso:
-    python comparaciones.py dedo.mov IMG_0976.MP4
-    python comparaciones.py dedo.mov:72 video2.mov:88      (con conteo manual en BPM)
-
-El conteo manual va en BPM. Si contaste 36 latidos en 30 s: 36 * 60 / 30 = 72.
+Uso: python comparaciones.py dedo.mov:72 IMG_0976.MP4   (el numero es el conteo manual en BPM)
 """
 
 import csv
@@ -36,11 +17,11 @@ from scipy import signal
 
 from ppg import BANDA, CANALES, analizar_senal, extraer_senales, filtro_pasabanda
 
-DESCARTAR = 3.0          # segundos que se descartan al inicio
+DESCARTAR = 3.0
 
 
 def preparar(ruta, carpeta):
-    """Convierte el video a H.264 de 640 px de ancho, igual que la app."""
+    # misma conversion que la app
     salida = os.path.join(carpeta, "video.mp4")
     subprocess.run(
         [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-i", ruta, "-vf", "scale=640:-2",
@@ -51,7 +32,6 @@ def preparar(ruta, carpeta):
 
 
 def filtros(fps):
-    """Los filtros pasa banda que se comparan (coeficientes en SOS)."""
     return {
         "Butterworth orden 2": filtro_pasabanda(fps, 2),
         "Butterworth orden 3": filtro_pasabanda(fps, 3),
@@ -61,9 +41,7 @@ def filtros(fps):
 
 
 def desplazamiento_picos(cero, causal, fps):
-    """Cuanto se mueven (s) los picos del filtro causal respecto al de fase cero.
-    Regresa (mediana, desviacion). Positivo = el filtro causal los pone despues.
-    Se ignoran los primeros 5 s porque el filtro causal tiene un transitorio."""
+    # se ignoran los primeros 5 s por el transitorio del filtro causal
     desde = cero["tx"][0] + 5.0
     pa = cero["tx"][cero["picos"]]
     pb = causal["tx"][causal["picos"]]
@@ -76,7 +54,6 @@ def desplazamiento_picos(cero, causal, fps):
 
 
 def separar_referencia(texto):
-    """'video.mov:72' -> ('video.mov', 72.0). Sin ':numero' regresa (texto, None)."""
     if ":" in texto:
         ruta, resto = texto.rsplit(":", 1)
         try:
@@ -91,8 +68,6 @@ def fmt(v):
 
 
 def comparar(ruta, ref, carpeta):
-    """Corre las tres comparaciones de un video, guarda sus graficas y regresa
-    una fila para la tabla de validacion."""
     nombre = os.path.splitext(os.path.basename(ruta))[0]
     print("\n==================== " + nombre + " ====================")
     if ref is not None:
@@ -104,7 +79,6 @@ def comparar(ruta, ref, carpeta):
     print("fps:", round(fps, 2), "| cuadros:", info["cuadros"],
           "| resolucion analizada:", info["ancho"], "x", info["alto"])
 
-    # ---------- 1) comparar canales (Butterworth orden 3) ----------
     print("\n1) Canales (Butterworth orden 3, ida y vuelta)")
     print("canal   | BPM DFT | BPM picos | latidos | calidad del pico")
     res_canal = {}
@@ -121,10 +95,9 @@ def comparar(ruta, ref, carpeta):
         print("Ningun canal varia, se salta este video")
         return None
     mejor = max(validos, key=lambda c: validos[c]["calidad"])
-    t_sistema = time.perf_counter() - t0      # lo mismo que hace la app: extraer + 4 canales
+    t_sistema = time.perf_counter() - t0
     print("Mejor canal:", mejor)
 
-    # ---------- 2) comparar filtros (en el mejor canal) ----------
     print("\n2) Filtros (canal " + mejor + ", ida y vuelta)")
     print("filtro                     | BPM DFT | BPM picos | latidos | calidad")
     res_filtro = {}
@@ -134,7 +107,6 @@ def comparar(ruta, ref, carpeta):
         print(nombre_f.ljust(26), "|", fmt(r["bpm_fft"]).rjust(7), "|", fmt(r["bpm_picos"]).rjust(9),
               "|", str(r["n_picos"]).rjust(7), "|", fmt(r["calidad"]))
 
-    # ---------- 3) filtro causal contra ida y vuelta ----------
     print("\n3) Filtro normal (causal) contra ida y vuelta (fase cero), canal " + mejor)
     print("Desplazamiento de los picos con el filtro normal (mediana +- desviacion):")
     for nombre_f, sos in filtros(fps).items():
@@ -146,13 +118,11 @@ def comparar(ruta, ref, carpeta):
     causal = analizar_senal(senales[mejor], fps, DESCARTAR, causal=True)
     retraso, _ = desplazamiento_picos(cero, causal, fps)
 
-    # ---------- 4) error contra el conteo manual ----------
     r = res_canal[mejor]
     if ref is not None:
         print("\nError contra el conteo manual (" + str(ref) + " BPM), canal " + mejor + ":")
         print("  DFT:", fmt(r["bpm_fft"] - ref), "BPM | picos:", fmt(r["bpm_picos"] - ref), "BPM")
 
-    # ---------- graficas ----------
     t_a, t_b = DESCARTAR, DESCARTAR + 15
     fig, ax = plt.subplots(4, 1, figsize=(9, 9), sharex=True)
     for i, c in enumerate(CANALES):
@@ -201,7 +171,6 @@ def comparar(ruta, ref, carpeta):
 
 
 def tabla_validacion(filas):
-    """Imprime la tabla final y la guarda en validacion.csv."""
     print("\n==================== VALIDACION ====================")
     enc = ["video", "manual", "DFT", "err DFT", "err% DFT", "picos", "err picos", "err% picos",
            "canal", "cuadros/s"]
